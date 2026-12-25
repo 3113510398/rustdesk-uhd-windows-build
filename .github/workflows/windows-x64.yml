@@ -159,6 +159,7 @@ jobs:
           cargo build --locked --release --lib --features flutter,hwcodec,vram
           cargo test --locked --release --lib --features flutter,hwcodec,vram video_qos::tests
           cargo test --locked --release --lib --features flutter,hwcodec,vram common::tests::uhd_
+          cargo test --locked --release --lib --features flutter,hwcodec,vram local_input_guard::tests
       - name: Build Windows x64 desktop client
         working-directory: flutter
         run: flutter build windows --release --no-pub --dart-define=RUSTDESK_UHD=true

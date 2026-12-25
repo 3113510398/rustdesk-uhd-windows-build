@@ -72,6 +72,415 @@ index 06f2b8a..7130fd6 100644
      TRadioMenu<String>(
          child: Text(translate('Good image quality')),
          value: kRemoteImageQualityBest,
+diff --git a/flutter/lib/desktop/pages/remote_page.dart b/flutter/lib/desktop/pages/remote_page.dart
+index 14d50b4..636870c 100644
+--- a/flutter/lib/desktop/pages/remote_page.dart
++++ b/flutter/lib/desktop/pages/remote_page.dart
+@@ -958,6 +958,10 @@ class _RemotePageState extends State<RemotePage>
+         } else if (!_rawKeyFocusNode.hasFocus) {
+           _rawKeyFocusNode.requestFocus();
+         }
++        if (_ffi.ffiModel.localPriority.isTrue &&
++            _ffi.ffiModel.controlRequestPending.isFalse) {
++          _ffi.ffiModel.requestControlPriority(sessionId);
++        }
+       },
+       inputModel: _ffi.inputModel,
+       child: child,
+@@ -1024,6 +1028,83 @@ class _RemotePageState extends State<RemotePage>
+         valueListenable: mcpWindowActive,
+         builder: (_, active, __) =>
+             active ? AgentControlBanner(ffi: _ffi) : const Offstage()));
++    paints.add(
++      Positioned(
++        top: 12,
++        left: 0,
++        right: 0,
++        child: Obx(() {
++          if (_ffi.ffiModel.localPriority.isFalse) {
++            return const Offstage();
++          }
++          final pending = _ffi.ffiModel.controlRequestPending.value;
++          final denied = _ffi.ffiModel.controlRequestDenied.value;
++          final text = pending
++              ? '已向被控方发送控制请求，等待对方同意…'
++              : denied
++                  ? '被控方正在操作（暂未同意交出控制权）'
++                  : '被控方正在操作，您的键鼠控制已暂停';
++          return Center(
++            child: _buildRawTouchAndPointerRegion(
++              Material(
++                color: Colors.transparent,
++                child: Container(
++                  padding:
++                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
++                  decoration: BoxDecoration(
++                    color: const Color(0xE622252A),
++                    borderRadius: BorderRadius.circular(20),
++                    border: Border.all(color: Colors.orangeAccent, width: 1),
++                    boxShadow: [
++                      BoxShadow(
++                        color: Colors.black.withOpacity(0.3),
++                        blurRadius: 8,
++                        offset: const Offset(0, 2),
++                      ),
++                    ],
++                  ),
++                  child: Row(
++                    mainAxisSize: MainAxisSize.min,
++                    children: [
++                      const Icon(Icons.pan_tool_rounded,
++                          color: Colors.orangeAccent, size: 16),
++                      const SizedBox(width: 8),
++                      Text(
++                        text,
++                        style:
++                            const TextStyle(color: Colors.white, fontSize: 13),
++                      ),
++                      const SizedBox(width: 12),
++                      ElevatedButton(
++                        style: ElevatedButton.styleFrom(
++                          backgroundColor:
++                              pending ? Colors.grey[700] : MyTheme.accent,
++                          foregroundColor: Colors.white,
++                          padding: const EdgeInsets.symmetric(
++                              horizontal: 12, vertical: 6),
++                          minimumSize: Size.zero,
++                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++                        ),
++                        onPressed: pending
++                            ? null
++                            : () => _ffi.ffiModel
++                                .requestControlPriority(sessionId),
++                        child: Text(
++                          pending ? '等待同意…' : '请求控制',
++                          style: const TextStyle(fontSize: 12),
++                        ),
++                      ),
++                    ],
++                  ),
++                ),
++              ),
++              null,
++              null,
++            ),
++          );
++        }),
++      ),
++    );
+     return Stack(
+       children: paints,
+     );
+diff --git a/flutter/lib/desktop/pages/server_page.dart b/flutter/lib/desktop/pages/server_page.dart
+index eeb51b6..5271420 100644
+--- a/flutter/lib/desktop/pages/server_page.dart
++++ b/flutter/lib/desktop/pages/server_page.dart
+@@ -640,8 +640,11 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
+         padding: EdgeInsets.all(8.0),
+         child: InkWell(
+           onTap: canModify
+-              ? () =>
+-                  checkClickTime(widget.client.id, () => onTap?.call(!enabled))
++              ? () => checkClickTime(
++                  widget.client.id, () => onTap?.call(!enabled),
++                  bypass: client.type_() == ClientType.camera ||
++                      client.localPriority ||
++                      client.controlRequested)
+               : null,
+           child: Column(
+             mainAxisAlignment: MainAxisAlignment.spaceAround,
+@@ -716,7 +719,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
+                       ),
+                       buildPermissionIcon(
+                         client.recording,
+-                        Icons.videocam_rounded,
++                        Icons.fiber_manual_record_rounded,
+                         (enabled) {
+                           bind.cmSwitchPermission(
+                               connId: client.id,
+@@ -808,7 +811,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
+                       ),
+                       buildPermissionIcon(
+                         client.recording,
+-                        Icons.videocam_rounded,
++                        Icons.fiber_manual_record_rounded,
+                         (enabled) {
+                           bind.cmSwitchPermission(
+                               connId: client.id,
+@@ -974,6 +977,72 @@ class _CmControlPanel extends StatelessWidget {
+             ],
+           ),
+         ),
++        Offstage(
++          offstage: !client.controlRequested,
++          child: Container(
++            margin: const EdgeInsets.fromLTRB(4, 0, 4, 6),
++            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
++            decoration: BoxDecoration(
++              color: Colors.orange.withOpacity(0.14),
++              borderRadius: BorderRadius.circular(10),
++              border: Border.all(color: Colors.orangeAccent, width: 1),
++            ),
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              children: [
++                const Text(
++                  '对方请求恢复键鼠控制',
++                  textAlign: TextAlign.center,
++                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
++                ),
++                const SizedBox(height: 4),
++                Row(
++                  children: [
++                    Expanded(
++                      child: buildButton(
++                        context,
++                        color: MyTheme.accent,
++                        onClick: () => bind.cmSwitchPermission(
++                            connId: client.id,
++                            name: 'control_request_reply',
++                            enabled: true),
++                        text: '同意控制',
++                        textColor: Colors.white,
++                      ),
++                    ),
++                    Expanded(
++                      child: buildButton(
++                        context,
++                        color: Colors.red,
++                        onClick: () => bind.cmSwitchPermission(
++                            connId: client.id,
++                            name: 'control_request_reply',
++                            enabled: false),
++                        text: '拒绝',
++                        textColor: Colors.white,
++                      ),
++                    ),
++                  ],
++                ),
++              ],
++            ),
++          ),
++        ),
++        Offstage(
++          offstage: !(client.localPriority && !client.controlRequested),
++          child: buildButton(
++            context,
++            color: Colors.orange[700],
++            onClick: () => bind.cmSwitchPermission(
++                connId: client.id,
++                name: 'control_request_reply',
++                enabled: true),
++            icon: const Icon(Icons.pan_tool_rounded,
++                color: Colors.white, size: 14),
++            text: '本机优先操作中 · 交还控制',
++            textColor: Colors.white,
++          ),
++        ),
+         Offstage(
+           offstage: !client.incomingVoiceCall,
+           child: Row(
+@@ -1040,9 +1109,13 @@ class _CmControlPanel extends StatelessWidget {
+               child: buildButton(context,
+                   color: Colors.redAccent,
+                   onClick: handleDisconnect,
+-                  text: 'Disconnect',
++                  text: client.type_() == ClientType.camera
++                      ? '关闭摄像头（断开）'
++                      : 'Disconnect',
+                   icon: Icon(
+-                    Icons.link_off_rounded,
++                    client.type_() == ClientType.camera
++                        ? Icons.videocam_off_rounded
++                        : Icons.link_off_rounded,
+                     color: Colors.white,
+                     size: 14,
+                   ),
+@@ -1168,13 +1241,19 @@ class _CmControlPanel extends StatelessWidget {
+         borderRadius: borderRadius,
+         onTap: () {
+           if (onClick == null) return;
+-          checkClickTime(client.id, onClick);
++          checkClickTime(client.id, onClick,
++              bypass: client.type_() == ClientType.camera ||
++                  client.localPriority ||
++                  client.controlRequested);
+         },
+         onTapDown: (details) {
+           if (onTapDown == null) return;
+           checkClickTime(client.id, () {
+             onTapDown.call(details);
+-          });
++          },
++              bypass: client.type_() == ClientType.camera ||
++                  client.localPriority ||
++                  client.controlRequested);
+         },
+         child: Row(
+           mainAxisAlignment: MainAxisAlignment.center,
+@@ -1229,8 +1308,8 @@ class _CmControlPanel extends StatelessWidget {
+   }
+ }
+ 
+-void checkClickTime(int id, Function() callback) async {
+-  if (allowRemoteCMModification()) {
++void checkClickTime(int id, Function() callback, {bool bypass = false}) async {
++  if (bypass || allowRemoteCMModification()) {
+     callback();
+     return;
+   }
+diff --git a/flutter/lib/models/model.dart b/flutter/lib/models/model.dart
+index 91f2a3c..623e007 100644
+--- a/flutter/lib/models/model.dart
++++ b/flutter/lib/models/model.dart
+@@ -135,6 +135,10 @@ class FfiModel with ChangeNotifier {
+   Timer? waitForImageTimer;
+   RxBool waitForFirstImage = true.obs;
+   bool isRefreshing = false;
++  final RxBool localPriority = false.obs;
++  final RxBool controlRequestPending = false.obs;
++  final RxBool controlRequestDenied = false.obs;
++  DateTime? _lastControlRequestAt;
+ 
+   Timer? timerScreenshot;
+ 
+@@ -231,6 +235,17 @@ class FfiModel with ChangeNotifier {
+       if (k == 'name' || k.isEmpty) return;
+       _permissions[k] = v == 'true';
+     });
++    if (evt.containsKey('local_priority')) {
++      localPriority.value = _permissions['local_priority'] == true;
++    }
++    if (evt.containsKey('control_request_pending')) {
++      controlRequestPending.value =
++          _permissions['control_request_pending'] == true;
++    }
++    if (evt.containsKey('control_request_denied')) {
++      controlRequestDenied.value =
++          _permissions['control_request_denied'] == true;
++    }
+     // Only inited at remote page
+     if (parent.target?.connType == ConnType.defaultConn) {
+       KeyboardEnabledState.find(id).value = _permissions['keyboard'] != false;
+@@ -316,6 +331,23 @@ class FfiModel with ChangeNotifier {
+   clearPermissions() {
+     _inputBlocked = false;
+     _permissions.clear();
++    localPriority.value = false;
++    controlRequestPending.value = false;
++    controlRequestDenied.value = false;
++    _lastControlRequestAt = null;
++  }
++
++  void requestControlPriority(SessionID sid) {
++    final now = DateTime.now();
++    if (_lastControlRequestAt != null &&
++        now.difference(_lastControlRequestAt!).inMilliseconds < 5000) {
++      return;
++    }
++    _lastControlRequestAt = now;
++    controlRequestPending.value = true;
++    controlRequestDenied.value = false;
++    bind.sessionToggleOption(
++        sessionId: sid, value: 'request-control-priority');
+   }
+ 
+   handleCachedPeerData(CachedPeerData data, String peerId) async {
+diff --git a/flutter/lib/models/server_model.dart b/flutter/lib/models/server_model.dart
+index 1174b30..69ca3e9 100644
+--- a/flutter/lib/models/server_model.dart
++++ b/flutter/lib/models/server_model.dart
+@@ -542,12 +542,34 @@ class ServerModel with ChangeNotifier {
+           _clients.add(client);
+         } else {
+           if (_clients[index].authorized) {
++            final wasRequested = _clients[index].controlRequested;
++            _clients[index].keyboard = client.keyboard;
++            _clients[index].clipboard = client.clipboard;
++            _clients[index].audio = client.audio;
++            _clients[index].file = client.file;
++            _clients[index].restart = client.restart;
++            _clients[index].recording = client.recording;
++            _clients[index].blockInput = client.blockInput;
+             _clients[index].privacyMode = client.privacyMode;
++            _clients[index].localPriority = client.localPriority;
++            _clients[index].controlRequested = client.controlRequested;
++            if (!wasRequested && client.controlRequested && isDesktop) {
++              cmHiddenTimer?.cancel();
++              cmHiddenTimer = null;
++              if (desktopType == DesktopType.cm && !hideCm) {
++                showCmWindow();
++              }
++              Future.delayed(Duration.zero, () {
++                windowOnTop(null);
++              });
++            }
+             notifyListeners();
+             return;
+           }
+           _clients[index].authorized = true;
+           _clients[index].privacyMode = client.privacyMode;
++          _clients[index].localPriority = client.localPriority;
++          _clients[index].controlRequested = client.controlRequested;
+         }
+       } else {
+         final index = _clients.indexWhere((c) => c.id == client.id);
+@@ -828,6 +850,8 @@ class Client {
+   bool recording = false;
+   bool blockInput = false;
+   bool privacyMode = false;
++  bool localPriority = false;
++  bool controlRequested = false;
+   bool disconnected = false;
+   bool fromSwitch = false;
+   bool inVoiceCall = false;
+@@ -857,6 +881,8 @@ class Client {
+     recording = json['recording'];
+     blockInput = json['block_input'];
+     privacyMode = json['privacy_mode'] ?? privacyMode;
++    localPriority = json['local_priority'] ?? false;
++    controlRequested = json['control_requested'] ?? false;
+     disconnected = json['disconnected'];
+     fromSwitch = json['from_switch'];
+     inVoiceCall = json['in_voice_call'];
+@@ -882,6 +908,8 @@ class Client {
+     data['recording'] = recording;
+     data['block_input'] = blockInput;
+     data['privacy_mode'] = privacyMode;
++    data['local_priority'] = localPriority;
++    data['control_requested'] = controlRequested;
+     data['disconnected'] = disconnected;
+     data['from_switch'] = fromSwitch;
+     data['in_voice_call'] = inVoiceCall;
+diff --git a/libs/base/protos/message.proto b/libs/base/protos/message.proto
+index d937b2a..401879a 100644
+--- a/libs/base/protos/message.proto
++++ b/libs/base/protos/message.proto
+@@ -833,6 +833,16 @@ message MessageQuery {
+   int32 switch_display = 1;
+ }
+ 
++message ControlPriority {
++  enum State {
++    RemoteActive = 0;
++    LocalPriority = 1;
++    RequestControl = 2;
++    RequestDenied = 3;
++  }
++  State state = 1;
++}
++
+ message Misc {
+   oneof union {
+     ChatMessage chat_message = 4;
+@@ -876,6 +886,7 @@ message Misc {
+     // is rebuilt, and held again, the next time it is shown, before any connection names it
+     // by id again, so the shape just selected is always there to give.
+     uint64 request_cursor_data = 39;
++    ControlPriority control_priority = 40;
+   }
+ }
+ 
 diff --git a/libs/scrap/src/common/hwcodec.rs b/libs/scrap/src/common/hwcodec.rs
 index 806fd10..f875272 100644
 --- a/libs/scrap/src/common/hwcodec.rs
@@ -114,6 +523,36 @@ index be38673..689d399 100644
                          gop,
                      },
                  };
+diff --git a/src/client/io_loop.rs b/src/client/io_loop.rs
+index caa02e5..186c271 100644
+--- a/src/client/io_loop.rs
++++ b/src/client/io_loop.rs
+@@ -2415,6 +2415,25 @@ impl<T: InvokeUiSession> Remote<T> {
+                             _ => {}
+                         }
+                     }
++                    Some(misc::Union::ControlPriority(cp)) => {
++                        match cp.state.enum_value() {
++                            Ok(control_priority::State::LocalPriority) => {
++                                self.handler.set_permission("local_priority", true);
++                                self.handler.set_permission("control_request_pending", false);
++                                self.handler.set_permission("control_request_denied", false);
++                            }
++                            Ok(control_priority::State::RemoteActive) => {
++                                self.handler.set_permission("local_priority", false);
++                                self.handler.set_permission("control_request_pending", false);
++                                self.handler.set_permission("control_request_denied", false);
++                            }
++                            Ok(control_priority::State::RequestDenied) => {
++                                self.handler.set_permission("control_request_pending", false);
++                                self.handler.set_permission("control_request_denied", true);
++                            }
++                            _ => {}
++                        }
++                    }
+                     Some(misc::Union::SwitchDisplay(s)) => {
+                         self.handler.handle_peer_switch_display(&s);
+                         if let Some(thread) = self.video_threads.get_mut(&(s.display as usize)) {
 diff --git a/src/common.rs b/src/common.rs
 index d974f58..30a988e 100644
 --- a/src/common.rs
@@ -315,6 +754,683 @@ index d974f58..30a988e 100644
 +        );
 +    }
  }
+diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
+index 40915fe..d464b43 100644
+--- a/src/flutter_ffi.rs
++++ b/src/flutter_ffi.rs
+@@ -453,6 +453,12 @@ pub fn session_reconnect(session_id: SessionID, force_relay: bool) {
+ }
+ 
+ pub fn session_toggle_option(session_id: SessionID, value: String) {
++    if value == "request-control-priority" {
++        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
++            session.send_request_control_priority();
++        }
++        return;
++    }
+     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+         log::warn!("toggle option {}", &value);
+         session.toggle_option(value.clone());
+diff --git a/src/server.rs b/src/server.rs
+index 2db5fe6..ac2a14d 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -71,6 +71,7 @@ pub mod input_service {
+ }
+ 
+ mod connection;
++pub(crate) mod local_input_guard;
+ mod login_failure_check;
+ pub(crate) mod port_forward_mux;
+ pub mod display_service;
+diff --git a/src/server/connection.rs b/src/server/connection.rs
+index 40efeed..890916e 100644
+--- a/src/server/connection.rs
++++ b/src/server/connection.rs
+@@ -48,7 +48,7 @@ use hbb_common::{
+ use base::{
+     config::keys,
+     fs::{self, can_enable_overwrite_detection, JobType},
+-    message_proto::{option_message::BoolOption, permission_info::Permission},
++    message_proto::{control_priority, option_message::BoolOption, permission_info::Permission, ControlPriority},
+ };
+ #[cfg(any(target_os = "android", target_os = "ios"))]
+ use scrap::android::{call_main_service_key_event, call_main_service_pointer_input};
+@@ -499,6 +499,11 @@ pub struct Connection<'a> {
+     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+     terminal_user_token: Option<TerminalUserToken>,
+     terminal_generic_service: Option<Box<GenericService>>,
++    local_priority: bool,
++    control_requested: bool,
++    local_input_seq: u64,
++    local_input_ignore_until_ms: i64,
++    last_control_request_at: Option<Instant>,
+ }
+ 
+ impl ConnInner {
+@@ -721,6 +726,11 @@ impl Connection<'_> {
+             terminal_generic_service: None,
+             conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
+             conn_audit_two_factor: ConnAuditTwoFactor::None,
++            local_priority: false,
++            control_requested: false,
++            local_input_seq: super::local_input_guard::current_seq(),
++            local_input_ignore_until_ms: 0,
++            last_control_request_at: None,
+         };
+         let addr = hbb_common::try_into_v4(addr);
+         if !conn.on_open(addr).await {
+@@ -867,8 +877,30 @@ impl Connection<'_> {
+                             if (&name == "keyboard" || &name == "clipboard") && !conn.is_remote() {
+                                 continue;
+                             }
++                            if &name == "control_request_reply" {
++                                if enabled {
++                                    conn.grant_remote_control().await;
++                                } else {
++                                    conn.deny_remote_control().await;
++                                }
++                                continue;
++                            }
+                             if &name == "keyboard" {
+                                 conn.keyboard = enabled;
++                                if enabled {
++                                    conn.local_priority = false;
++                                    conn.control_requested = false;
++                                    conn.local_input_seq = super::local_input_guard::current_seq();
++                                    conn.local_input_ignore_until_ms =
++                                        super::local_input_guard::now_ms()
++                                            + super::local_input_guard::GRANT_GRACE_MS;
++                                    conn.send_control_priority(
++                                        control_priority::State::RemoteActive,
++                                    )
++                                    .await;
++                                    conn.sync_cm_permission("local_priority", false);
++                                    conn.sync_cm_permission("control_requested", false);
++                                }
+                                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                 if !enabled && conn.authorized {
+                                     conn.tx_input.send(MessageInput::ReleaseKeys).ok();
+@@ -1279,6 +1311,14 @@ impl Connection<'_> {
+                 _ = second_timer.tick() => {
+                     #[cfg(windows)]
+                     conn.portable_check();
++                    if conn.authorized {
++                        if let Some(reason) = conn.enforce_runtime_permissions().await {
++                            conn.send_close_reason_no_retry(reason).await;
++                            conn.on_close(reason, true).await;
++                            break;
++                        }
++                        conn.check_local_mouse_takeover().await;
++                    }
+                     #[cfg(windows)]
+                     if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
+                         let impl_key = impl_key.clone();
+@@ -1540,6 +1580,226 @@ impl Connection<'_> {
+         self.send(msg_out).await;
+     }
+ 
++    async fn send_control_priority(&mut self, state: control_priority::State) {
++        let mut misc = Misc::new();
++        misc.set_control_priority(ControlPriority {
++            state: state.into(),
++            ..Default::default()
++        });
++        let mut msg_out = Message::new();
++        msg_out.set_misc(misc);
++        self.send(msg_out).await;
++    }
++
++    #[inline]
++    fn sync_cm_permission(&mut self, name: &str, enabled: bool) {
++        self.send_to_cm(ipc::Data::SwitchPermission {
++            name: name.to_owned(),
++            enabled,
++        });
++    }
++
++    async fn check_local_mouse_takeover(&mut self) -> bool {
++        #[cfg(windows)]
++        {
++            if option_env!("RUSTDESK_UHD") == Some("1")
++                && self.is_authed_remote_conn()
++                && self.keyboard
++                && !self.local_priority
++                && super::local_input_guard::has_activity_since(
++                    self.local_input_seq,
++                    self.local_input_ignore_until_ms,
++                    super::local_input_guard::now_ms(),
++                )
++            {
++                self.local_priority = true;
++                self.control_requested = false;
++                self.keyboard = false;
++                self.local_input_seq = super::local_input_guard::current_seq();
++                self.tx_input.send(MessageInput::ReleaseKeys).ok();
++                self.send_permission(Permission::Keyboard, false).await;
++                self.send_control_priority(control_priority::State::LocalPriority)
++                    .await;
++                self.sync_cm_permission("keyboard", false);
++                self.sync_cm_permission("local_priority", true);
++                self.sync_cm_permission("control_requested", false);
++                return true;
++            }
++        }
++        false
++    }
++
++    async fn grant_remote_control(&mut self) {
++        self.local_priority = false;
++        self.control_requested = false;
++        self.local_input_seq = super::local_input_guard::current_seq();
++        self.local_input_ignore_until_ms =
++            super::local_input_guard::now_ms() + super::local_input_guard::GRANT_GRACE_MS;
++        self.keyboard = Self::permission(keys::OPTION_ENABLE_KEYBOARD, &self.control_permissions);
++        if !self.keyboard {
++            #[cfg(not(any(target_os = "android", target_os = "ios")))]
++            self.tx_input.send(MessageInput::ReleaseKeys).ok();
++        }
++        self.send_permission(Permission::Keyboard, self.keyboard).await;
++        self.send_control_priority(control_priority::State::RemoteActive)
++            .await;
++        self.sync_cm_permission("keyboard", self.keyboard);
++        self.sync_cm_permission("local_priority", false);
++        self.sync_cm_permission("control_requested", false);
++    }
++
++    async fn deny_remote_control(&mut self) {
++        self.control_requested = false;
++        self.send_control_priority(control_priority::State::RequestDenied)
++            .await;
++        self.sync_cm_permission("control_requested", false);
++    }
++
++    async fn enforce_runtime_permissions(&mut self) -> Option<&'static str> {
++        if self.view_camera
++            && !Self::permission(keys::OPTION_ENABLE_CAMERA, &self.control_permissions)
++        {
++            return Some("Camera permission has been disabled by peer");
++        }
++        if self.file_transfer.is_some()
++            && !Self::permission(keys::OPTION_ENABLE_FILE_TRANSFER, &self.control_permissions)
++        {
++            return Some("File transfer permission has been disabled by peer");
++        }
++        if self.terminal
++            && !Self::permission(keys::OPTION_ENABLE_TERMINAL, &self.control_permissions)
++        {
++            return Some("Terminal permission has been disabled by peer");
++        }
++        if self.is_port_forward()
++            && !Self::permission(keys::OPTION_ENABLE_TUNNEL, &self.control_permissions)
++        {
++            return Some("Tunnel permission has been disabled by peer");
++        }
++        if self.audio
++            && !Self::permission(keys::OPTION_ENABLE_AUDIO, &self.control_permissions)
++        {
++            self.audio = false;
++            if let Some(s) = self.server.upgrade() {
++                s.write().unwrap().subscribe(
++                    super::audio_service::NAME,
++                    self.inner.clone(),
++                    false,
++                );
++            }
++            self.send_permission(Permission::Audio, false).await;
++            self.sync_cm_permission("audio", false);
++        }
++        if self.recording
++            && !Self::permission(keys::OPTION_ENABLE_RECORD_SESSION, &self.control_permissions)
++        {
++            self.recording = false;
++            self.send_permission(Permission::Recording, false).await;
++            self.sync_cm_permission("recording", false);
++        }
++        if !self.is_remote() {
++            return None;
++        }
++        if self.keyboard
++            && !Self::permission(keys::OPTION_ENABLE_KEYBOARD, &self.control_permissions)
++        {
++            self.keyboard = false;
++            #[cfg(not(any(target_os = "android", target_os = "ios")))]
++            self.tx_input.send(MessageInput::ReleaseKeys).ok();
++            if let Some(s) = self.server.upgrade() {
++                s.write().unwrap().subscribe(
++                    super::clipboard_service::NAME,
++                    self.inner.clone(),
++                    self.can_sub_clipboard_service(),
++                );
++                #[cfg(feature = "unix-file-copy-paste")]
++                s.write().unwrap().subscribe(
++                    super::clipboard_service::FILE_NAME,
++                    self.inner.clone(),
++                    self.can_sub_file_clipboard_service(),
++                );
++                s.write().unwrap().subscribe(
++                    NAME_CURSOR,
++                    self.inner.clone(),
++                    self.show_remote_cursor,
++                );
++            }
++            self.send_permission(Permission::Keyboard, false).await;
++            self.sync_cm_permission("keyboard", false);
++        }
++        if self.clipboard
++            && !Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &self.control_permissions)
++        {
++            self.clipboard = false;
++            if let Some(s) = self.server.upgrade() {
++                s.write().unwrap().subscribe(
++                    super::clipboard_service::NAME,
++                    self.inner.clone(),
++                    self.can_sub_clipboard_service(),
++                );
++            }
++            self.send_permission(Permission::Clipboard, false).await;
++            self.sync_cm_permission("clipboard", false);
++        }
++        if self.file
++            && !Self::permission(keys::OPTION_ENABLE_FILE_TRANSFER, &self.control_permissions)
++        {
++            self.file = false;
++            #[cfg(feature = "unix-file-copy-paste")]
++            {
++                self.try_empty_file_clipboard();
++                if let Some(s) = self.server.upgrade() {
++                    s.write().unwrap().subscribe(
++                        super::clipboard_service::FILE_NAME,
++                        self.inner.clone(),
++                        self.can_sub_file_clipboard_service(),
++                    );
++                }
++            }
++            self.send_permission(Permission::File, false).await;
++            self.sync_cm_permission("file", false);
++        }
++        if self.restart
++            && !Self::permission(keys::OPTION_ENABLE_REMOTE_RESTART, &self.control_permissions)
++        {
++            self.restart = false;
++            self.send_permission(Permission::Restart, false).await;
++            self.sync_cm_permission("restart", false);
++        }
++        if self.block_input
++            && !Self::permission(keys::OPTION_ENABLE_BLOCK_INPUT, &self.control_permissions)
++        {
++            self.block_input = false;
++            #[cfg(not(any(target_os = "android", target_os = "ios")))]
++            self.tx_input.send(MessageInput::BlockOff).ok();
++            self.send_permission(Permission::BlockInput, false).await;
++            self.sync_cm_permission("block_input", false);
++        }
++        if self.privacy_mode
++            && !Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &self.control_permissions)
++        {
++            self.privacy_mode = false;
++            #[cfg(windows)]
++            {
++                self.privacy_preparation = None;
++            }
++            if privacy_mode::is_in_privacy_mode()
++                && privacy_mode::get_privacy_mode_conn_id() == Some(self.inner.id())
++            {
++                let impl_key = privacy_mode::get_cur_impl_key().unwrap_or_default();
++                let _ = privacy_mode::turn_off_privacy(self.inner.id(), None);
++                self.send(crate::common::make_privacy_mode_msg(
++                    back_notification::PrivacyModeState::PrvOffByPeer,
++                    impl_key,
++                ))
++                .await;
++            }
++            self.send_permission(Permission::PrivacyMode, false).await;
++            self.sync_cm_permission("privacy_mode", false);
++        }
++        None
++    }
++
+     async fn check_privacy_mode_on(&mut self) -> bool {
+         if privacy_mode::is_in_privacy_mode() {
+             self.send_login_error_before_close("Someone turns on privacy mode, exit")
+@@ -2462,6 +2722,11 @@ impl Connection<'_> {
+                 let mut s = s.write().unwrap();
+                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                 let _h = try_start_record_cursor_pos();
++                #[cfg(windows)]
++                if option_env!("RUSTDESK_UHD") == Some("1") {
++                    super::local_input_guard::ensure_started();
++                    self.local_input_seq = super::local_input_guard::current_seq();
++                }
+                 self.auto_disconnect_timer = Self::get_auto_disconenct_timer();
+                 s.try_add_monitor_service(self.display_idx);
+                 s.add_monitor_connection(self.inner.clone(), &noperms, self.display_idx);
+@@ -3394,6 +3659,9 @@ impl Connection<'_> {
+                     if self.is_authed_view_camera_conn() {
+                         return true;
+                     }
++                    if self.check_local_mouse_takeover().await || self.local_priority {
++                        return true;
++                    }
+                     #[cfg(target_os = "android")]
+                     if !self.peer_keyboard_enabled() {
+                         self.update_auto_disconnect_timer();
+@@ -3438,6 +3706,9 @@ impl Connection<'_> {
+                     if self.is_authed_view_camera_conn() {
+                         return true;
+                     }
++                    if self.check_local_mouse_takeover().await || self.local_priority {
++                        return true;
++                    }
+                     #[cfg(target_os = "android")]
+                     if !self.peer_keyboard_enabled() {
+                         self.update_auto_disconnect_timer();
+@@ -3543,6 +3814,9 @@ impl Connection<'_> {
+                     if self.is_authed_view_camera_conn() {
+                         return true;
+                     }
++                    if self.check_local_mouse_takeover().await || self.local_priority {
++                        return true;
++                    }
+                     if self.peer_keyboard_enabled() {
+                         // https://github.com/rustdesk/rustdesk/issues/8633
+                         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+@@ -4135,6 +4409,28 @@ impl Connection<'_> {
+                         self.chat_unanswered = true;
+                         self.update_auto_disconnect_timer();
+                     }
++                    Some(misc::Union::ControlPriority(cp)) => {
++                        if self.is_authed_remote_conn()
++                            && self.local_priority
++                            && cp.state.enum_value()
++                                == Ok(control_priority::State::RequestControl)
++                        {
++                            let cooldown_ok = self
++                                .last_control_request_at
++                                .map(|t| {
++                                    t.elapsed()
++                                        >= Duration::from_millis(
++                                            super::local_input_guard::REQUEST_COOLDOWN_MS as u64,
++                                        )
++                                })
++                                .unwrap_or(true);
++                            if cooldown_ok {
++                                self.last_control_request_at = Some(Instant::now());
++                                self.control_requested = true;
++                                self.sync_cm_permission("control_requested", true);
++                            }
++                        }
++                    }
+                     Some(misc::Union::Option(o)) => {
+                         if self.authed_conn_type() == Some(AuthConnType::Remote) {
+                             self.update_options(&o).await;
+@@ -6556,6 +6852,7 @@ impl Connection<'_> {
+             Some(misc::Union::MessageQuery(_)) => "misc.message_query",
+             Some(misc::Union::FollowCurrentDisplay(_)) => "misc.follow_current_display",
+             Some(misc::Union::SwitchSidesRequest(_)) => "misc.switch_sides_request",
++            Some(misc::Union::ControlPriority(_)) => "misc.control_priority",
+             Some(_) => "misc.other",
+             None => "misc.empty",
+         }
+diff --git a/src/server/local_input_guard.rs b/src/server/local_input_guard.rs
+new file mode 100644
+index 0000000..9a2fdbf
+--- /dev/null
++++ b/src/server/local_input_guard.rs
+@@ -0,0 +1,253 @@
++use std::{
++    sync::{
++        atomic::{AtomicI64, AtomicU64, Ordering},
++        OnceLock,
++    },
++    time::Instant,
++};
++
++pub const MOVE_THRESHOLD_PX: i32 = 25;
++pub const MOVE_WINDOW_MS: i64 = 300;
++pub const GRANT_GRACE_MS: i64 = 400;
++pub const REQUEST_COOLDOWN_MS: i64 = 5_000;
++
++#[cfg(any(windows, test))]
++const LLMHF_INJECTED: u32 = 0x0000_0001;
++#[cfg(any(windows, test))]
++const LLMHF_LOWER_IL_INJECTED: u32 = 0x0000_0002;
++
++static START_TIME: OnceLock<Instant> = OnceLock::new();
++static LAST_SEQ: AtomicU64 = AtomicU64::new(0);
++static LAST_ACTIVITY_MS: AtomicI64 = AtomicI64::new(0);
++
++#[cfg(windows)]
++static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++#[cfg(windows)]
++static ANCHOR_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
++#[cfg(windows)]
++static ANCHOR_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
++#[cfg(windows)]
++static ANCHOR_MS: AtomicI64 = AtomicI64::new(i64::MIN);
++
++pub fn now_ms() -> i64 {
++    let start = START_TIME.get_or_init(Instant::now);
++    start.elapsed().as_millis().min(i64::MAX as u128) as i64
++}
++
++#[inline]
++pub fn current_seq() -> u64 {
++    LAST_SEQ.load(Ordering::Acquire)
++}
++
++#[inline]
++pub fn has_activity_since(baseline_seq: u64, ignore_until_ms: i64, now_ms: i64) -> bool {
++    if now_ms < ignore_until_ms {
++        return false;
++    }
++    current_seq() != baseline_seq
++}
++
++#[cfg(any(windows, test))]
++#[inline]
++pub fn is_physical_event(flags: u32, extra_info: usize, enigo_extra: usize) -> bool {
++    if (flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0 {
++        return false;
++    }
++    if enigo_extra != 0 && extra_info == enigo_extra {
++        return false;
++    }
++    true
++}
++
++#[cfg(any(windows, test))]
++pub struct LocalMouseTracker {
++    has_anchor: bool,
++    anchor_x: i32,
++    anchor_y: i32,
++    anchor_ms: i64,
++}
++
++#[cfg(any(windows, test))]
++impl LocalMouseTracker {
++    pub const fn new() -> Self {
++        Self {
++            has_anchor: false,
++            anchor_x: 0,
++            anchor_y: 0,
++            anchor_ms: 0,
++        }
++    }
++
++    pub fn should_trigger(&mut self, is_click_or_wheel: bool, x: i32, y: i32, now_ms: i64) -> bool {
++        if is_click_or_wheel {
++            self.has_anchor = false;
++            return true;
++        }
++        if !self.has_anchor || now_ms.saturating_sub(self.anchor_ms) > MOVE_WINDOW_MS {
++            self.has_anchor = true;
++            self.anchor_x = x;
++            self.anchor_y = y;
++            self.anchor_ms = now_ms;
++            return false;
++        }
++        let dist = x.saturating_sub(self.anchor_x).saturating_abs()
++            .saturating_add(y.saturating_sub(self.anchor_y).saturating_abs());
++        if dist >= MOVE_THRESHOLD_PX {
++            self.anchor_x = x;
++            self.anchor_y = y;
++            self.anchor_ms = now_ms;
++            return true;
++        }
++        false
++    }
++}
++
++#[cfg(windows)]
++unsafe extern "system" fn mouse_hook_proc(
++    n_code: i32,
++    w_param: winapi::shared::minwindef::WPARAM,
++    l_param: winapi::shared::minwindef::LPARAM,
++) -> winapi::shared::minwindef::LRESULT {
++    use winapi::um::winuser::{
++        CallNextHookEx, HC_ACTION, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
++        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
++    };
++
++    if n_code == HC_ACTION && l_param != 0 {
++        let info = &*(l_param as *const MSLLHOOKSTRUCT);
++        if is_physical_event(
++            info.flags,
++            info.dwExtraInfo,
++            enigo::ENIGO_INPUT_EXTRA_VALUE as usize,
++        ) {
++            let msg = w_param as u32;
++            let is_click_or_wheel = matches!(
++                msg,
++                WM_LBUTTONDOWN
++                    | WM_RBUTTONDOWN
++                    | WM_MBUTTONDOWN
++                    | WM_XBUTTONDOWN
++                    | WM_MOUSEWHEEL
++                    | WM_MOUSEHWHEEL
++            );
++            let now = now_ms();
++            let triggered = if is_click_or_wheel {
++                ANCHOR_MS.store(i64::MIN, Ordering::Relaxed);
++                true
++            } else if msg == WM_MOUSEMOVE {
++                let prev_ms = ANCHOR_MS.load(Ordering::Relaxed);
++                let x = info.pt.x;
++                let y = info.pt.y;
++                if prev_ms == i64::MIN || now.saturating_sub(prev_ms) > MOVE_WINDOW_MS {
++                    ANCHOR_X.store(x, Ordering::Relaxed);
++                    ANCHOR_Y.store(y, Ordering::Relaxed);
++                    ANCHOR_MS.store(now, Ordering::Relaxed);
++                    false
++                } else {
++                    let ax = ANCHOR_X.load(Ordering::Relaxed);
++                    let ay = ANCHOR_Y.load(Ordering::Relaxed);
++                    let dist = x
++                        .saturating_sub(ax)
++                        .saturating_abs()
++                        .saturating_add(y.saturating_sub(ay).saturating_abs());
++                    if dist >= MOVE_THRESHOLD_PX {
++                        ANCHOR_X.store(x, Ordering::Relaxed);
++                        ANCHOR_Y.store(y, Ordering::Relaxed);
++                        ANCHOR_MS.store(now, Ordering::Relaxed);
++                        true
++                    } else {
++                        false
++                    }
++                }
++            } else {
++                false
++            };
++
++            if triggered {
++                LAST_ACTIVITY_MS.store(now, Ordering::Release);
++                LAST_SEQ.fetch_add(1, Ordering::Release);
++            }
++        }
++    }
++    CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param)
++}
++
++pub fn ensure_started() {
++    #[cfg(windows)]
++    {
++        if STARTED
++            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
++            .is_err()
++        {
++            return;
++        }
++        let spawned = std::thread::Builder::new()
++            .name("local-input-guard".to_owned())
++            .spawn(|| unsafe {
++                use winapi::um::winuser::{
++                    DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
++                    UnhookWindowsHookEx, MSG, WH_MOUSE_LL,
++                };
++                let hook = SetWindowsHookExW(
++                    WH_MOUSE_LL,
++                    Some(mouse_hook_proc),
++                    std::ptr::null_mut(),
++                    0,
++                );
++                if hook.is_null() {
++                    STARTED.store(false, Ordering::Release);
++                    hbb_common::log::warn!("local_input_guard: SetWindowsHookExW failed");
++                    return;
++                }
++                let mut msg: MSG = std::mem::zeroed();
++                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
++                    TranslateMessage(&msg);
++                    DispatchMessageW(&msg);
++                }
++                UnhookWindowsHookEx(hook);
++                STARTED.store(false, Ordering::Release);
++            });
++        if spawned.is_err() {
++            STARTED.store(false, Ordering::Release);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn ignores_injected_and_enigo_events() {
++        let enigo_tag: usize = 0x1234_5678;
++        assert!(!is_physical_event(LLMHF_INJECTED, 0, enigo_tag));
++        assert!(!is_physical_event(LLMHF_LOWER_IL_INJECTED, 0, enigo_tag));
++        assert!(!is_physical_event(0, enigo_tag, enigo_tag));
++        assert!(is_physical_event(0, 0, enigo_tag));
++        assert!(is_physical_event(0, 0x999, enigo_tag));
++    }
++
++    #[test]
++    fn move_threshold_window_and_click_trigger() {
++        let mut t = LocalMouseTracker::new();
++        assert!(!t.should_trigger(false, 100, 100, 1000));
++        assert!(!t.should_trigger(false, 110, 110, 1100));
++        assert!(t.should_trigger(false, 120, 106, 1200));
++        // Anchor resets after trigger; small drift does not re-trigger.
++        assert!(!t.should_trigger(false, 125, 106, 1250));
++        // Window expiration resets anchor rather than accumulating old movement.
++        assert!(!t.should_trigger(false, 200, 200, 1600));
++        // Physical click triggers immediately regardless of position.
++        assert!(t.should_trigger(true, 200, 200, 1610));
++    }
++
++    #[test]
++    fn grace_window_suppresses_activity_until_expired() {
++        let prev = current_seq();
++        assert!(!has_activity_since(prev, 0, 100));
++        LAST_SEQ.fetch_add(1, Ordering::Release);
++        assert!(!has_activity_since(prev, 500, 499));
++        assert!(has_activity_since(prev, 500, 500));
++        assert!(has_activity_since(prev, 500, 600));
++    }
++}
 diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
 index 96ffa63..3146345 100644
 --- a/src/server/video_qos.rs
@@ -391,3 +1507,102 @@ index 96ffa63..3146345 100644
      #[test]
      fn occasional_spikes_do_not_accumulate_congestion() {
          let mut qos = stable_qos();
+diff --git a/src/ui_cm_interface.rs b/src/ui_cm_interface.rs
+index e75ecd8..746d801 100644
+--- a/src/ui_cm_interface.rs
++++ b/src/ui_cm_interface.rs
+@@ -146,6 +146,10 @@ pub struct Client {
+     pub recording: bool,
+     pub block_input: bool,
+     pub privacy_mode: bool,
++    #[serde(default)]
++    pub local_priority: bool,
++    #[serde(default)]
++    pub control_requested: bool,
+     pub from_switch: bool,
+     pub in_voice_call: bool,
+     pub incoming_voice_call: bool,
+@@ -258,6 +262,8 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
+             recording,
+             block_input,
+             privacy_mode,
++            local_priority: false,
++            control_requested: false,
+             from_switch,
+             #[cfg(not(any(target_os = "ios")))]
+             tx,
+@@ -416,6 +422,7 @@ pub fn switch_permission(id: i32, name: String, enabled: bool) {
+         OPTION_ENABLE_PERM_CHANGE_IN_ACCEPT_WINDOW,
+         &crate::get_builtin_option(OPTION_ENABLE_PERM_CHANGE_IN_ACCEPT_WINDOW),
+     ) && !is_keyboard_permission
++        && name != "control_request_reply"
+     {
+         log::info!(
+             "blocked cm switch_permission by policy, conn_id={}, permission={}, enabled={}",
+@@ -593,23 +600,27 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
+                                     self.cm.new_message(self.conn_id, text);
+                                 }
+                                 Data::SwitchPermission { name, enabled } => {
+-                                    // Keep this branch scoped to privacy mode rollback.
+-                                    // Other CM permission toggles are updated optimistically by the UI itself.
+-                                    // The backend currently sends SwitchPermission back to CM only when
+-                                    // privacy-mode turn-off fails and the UI state must be restored.
+-                                    if name == "privacy_mode" {
+-                                        let client = {
+-                                            let mut clients = CLIENTS.write().unwrap();
+-                                            clients.get_mut(&self.conn_id).map(|c| {
+-                                                c.privacy_mode = enabled;
+-                                                c.clone()
+-                                            })
+-                                        };
+-                                        if let Some(client) = client {
+-                                            // This reuses add_connection(), and cm.tis only selectively updates
+-                                            // existing rows (authorized/privacy_mode) for this fallback path.
+-                                            self.cm.ui_handler.add_connection(&client);
+-                                        }
++                                    let client = {
++                                        let mut clients = CLIENTS.write().unwrap();
++                                        clients.get_mut(&self.conn_id).and_then(|c| {
++                                            let matched = match name.as_str() {
++                                                "keyboard" => { c.keyboard = enabled; true }
++                                                "clipboard" => { c.clipboard = enabled; true }
++                                                "audio" => { c.audio = enabled; true }
++                                                "file" => { c.file = enabled; true }
++                                                "restart" => { c.restart = enabled; true }
++                                                "recording" => { c.recording = enabled; true }
++                                                "block_input" => { c.block_input = enabled; true }
++                                                "privacy_mode" => { c.privacy_mode = enabled; true }
++                                                "local_priority" => { c.local_priority = enabled; true }
++                                                "control_requested" => { c.control_requested = enabled; true }
++                                                _ => false,
++                                            };
++                                            if matched { Some(c.clone()) } else { None }
++                                        })
++                                    };
++                                    if let Some(client) = client {
++                                        self.cm.ui_handler.add_connection(&client);
+                                     }
+                                 }
+                                 Data::FileBlockConsumed => {
+diff --git a/src/ui_session_interface.rs b/src/ui_session_interface.rs
+index d9146f2..a9436f5 100644
+--- a/src/ui_session_interface.rs
++++ b/src/ui_session_interface.rs
+@@ -792,6 +792,17 @@ impl<T: InvokeUiSession> Session<T> {
+         self.send(Data::Message(msg_out));
+     }
+ 
++    pub fn send_request_control_priority(&self) {
++        let mut misc = Misc::new();
++        misc.set_control_priority(ControlPriority {
++            state: control_priority::State::RequestControl.into(),
++            ..Default::default()
++        });
++        let mut msg_out = Message::new();
++        msg_out.set_misc(misc);
++        self.send(Data::Message(msg_out));
++    }
++
+     // Terminal methods
+     pub fn open_terminal(&self, terminal_id: i32, rows: u32, cols: u32) {
+         let mut action = TerminalAction::new();
