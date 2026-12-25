@@ -51,7 +51,22 @@ jobs:
           git apply --index "$RUNNER_TEMP/uhd.patch"
           git diff --cached --check
 
+      - name: Cache generated bridge files
+        id: bridge-out-cache
+        if: ${{ inputs.use-cache }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+            ./flutter/macos/Runner/bridge_generated.h
+            ./flutter/ios/Runner/bridge_generated.h
+          key: bridge-out-${{ matrix.flutter-version }}-${{ env.FLUTTER_RUST_BRIDGE_VERSION }}-${{ hashFiles('src/flutter_ffi.rs', 'flutter/pubspec.lock', 'Cargo.lock') }}
+
       - name: Install prerequisites
+        if: steps.bridge-out-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install ca-certificates -y
           sudo apt-get update -y
@@ -71,6 +86,7 @@ jobs:
             wget
 
       - name: Install Rust toolchain
+        if: steps.bridge-out-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
           toolchain: ${{ env.RUST_VERSION }}
@@ -78,6 +94,7 @@ jobs:
           components: "rustfmt"
 
       - name: Install flutter
+        if: steps.bridge-out-cache.outputs.cache-hit != 'true'
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           channel: "stable"
@@ -85,6 +102,7 @@ jobs:
           cache: ${{ inputs.use-cache }}
 
       - name: Install flutter rust bridge deps
+        if: steps.bridge-out-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
@@ -105,6 +123,7 @@ jobs:
           pushd flutter && flutter pub get --enforce-lockfile && popd
 
       - name: Run flutter rust bridge
+        if: steps.bridge-out-cache.outputs.cache-hit != 'true'
         run: |
           ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
           cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
