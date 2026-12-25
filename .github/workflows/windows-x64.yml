@@ -1,0 +1,251 @@
+# Unofficial RustDesk build. Source and AGPL-3.0 license: https://github.com/rustdesk/rustdesk/tree/c73b624d422036047cab7e3b6b0b67e624806423
+name: Windows x64 Flutter UHD
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['win-uhd-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-uhd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate server settings before starting the build
+        shell: python
+        env:
+          RUSTDESK_SERVER: ${{ vars.RUSTDESK_SERVER }}
+          RUSTDESK_PUBLIC_KEY: ${{ vars.RUSTDESK_PUBLIC_KEY }}
+          RUSTDESK_RELAY: ${{ vars.RUSTDESK_RELAY }}
+        run: |
+          import base64, ipaddress, os, re
+          server, key, relay = (os.environ[k] for k in
+              ('RUSTDESK_SERVER', 'RUSTDESK_PUBLIC_KEY', 'RUSTDESK_RELAY'))
+          if not (server or key or relay):
+              print('::notice::No self-hosted defaults. Stock network settings and direct IP are available.')
+              raise SystemExit(0)
+          if not server or not key:
+              raise SystemExit('Set RUSTDESK_SERVER and RUSTDESK_PUBLIC_KEY together.')
+          for endpoint in (server, relay):
+              if not endpoint:
+                  continue
+              host, sep, port = endpoint.partition(':')
+              if sep and not (re.fullmatch('[0-9]{1,5}', port) and 1 <= int(port) <= 65535):
+                  raise SystemExit('Invalid server port.')
+              if re.fullmatch('[0-9.]+', host):
+                  ipaddress.IPv4Address(host)
+              elif len(host) > 253 or not all(re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', part)
+                                             for part in host.split('.')):
+                  raise SystemExit('Expected a DNS name or IPv4 address, optionally followed by a port.')
+          if len(base64.b64decode(key, validate=True)) != 32:
+              raise SystemExit('Expected the public key from id_ed25519.pub.')
+
+  bridge:
+    needs: validate
+    uses: ./.github/workflows/bridge.yml
+    with:
+      default-only: true
+      use-cache: false
+
+  windows:
+    needs: bridge
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      RUSTDESK_UHD: '1'
+      RUSTDESK_SERVER: ${{ vars.RUSTDESK_SERVER }}
+      RUSTDESK_PUBLIC_KEY: ${{ vars.RUSTDESK_PUBLIC_KEY }}
+      RUSTDESK_RELAY: ${{ vars.RUSTDESK_RELAY }}
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          repository: rustdesk/rustdesk
+          ref: c73b624d422036047cab7e3b6b0b67e624806423
+          submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          path: _uhd
+      - name: Apply the UHD changes to pinned RustDesk sources
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "c73b624d422036047cab7e3b6b0b67e624806423"
+          git apply --index --check _uhd/uhd.patch
+          git apply --index _uhd/uhd.patch
+          git diff --cached --check
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: bridge-artifact
+          path: .
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0
+        with:
+          version: '15.0.6'
+      - name: Ensure Flutter can extract its SDK
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225
+        with:
+          channel: stable
+          flutter-version: '3.24.5'
+          architecture: x64
+      - name: Install the pinned RustDesk Flutter engine and SDK patch
+        run: |
+          flutter precache --windows
+          if ($LASTEXITCODE) { throw 'Flutter precache failed' }
+          $sdk = Split-Path (Split-Path (Get-Command flutter.bat).Source)
+          Invoke-WebRequest https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile engine.zip
+          if ((Get-FileHash engine.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') {
+            throw 'Flutter engine checksum mismatch'
+          }
+          Expand-Archive engine.zip -DestinationPath "$sdk/bin/cache/artifacts/engine/windows-x64-release" -Force
+          git -C "$sdk" apply "$env:GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+      - name: Resolve locked Flutter packages
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: '1.75'
+          targets: x86_64-pc-windows-msvc
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+          doNotCache: true
+      - uses: ./.github/actions/vcpkg-cache-restore
+        id: cache
+        with:
+          name: windows-uhd-x64
+      - name: Install native libraries
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.cache.outputs.binary-sources }}
+        run: '"$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"'
+      - uses: ./.github/actions/vcpkg-cache-save
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        with:
+          name: windows-uhd-x64
+      - name: Build Windows libraries and run video QoS tests
+        shell: bash
+        run: |
+          cargo build --locked --release -p dylib_virtual_display
+          cargo build --locked --release --lib --features flutter,hwcodec,vram
+          cargo test --locked --release --lib --features flutter,hwcodec,vram video_qos::tests
+      - name: Build Windows x64 desktop client
+        working-directory: flutter
+        run: flutter build windows --release --no-pub --dart-define=RUSTDESK_UHD=true
+      - name: Verify x64 machine type and embedded server settings
+        shell: python
+        run: |
+          import os, pathlib, struct
+          root = pathlib.Path('flutter/build/windows/x64/runner/Release')
+          for name in ('rustdesk.exe', 'librustdesk.dll'):
+              data = (root / name).read_bytes()
+              offset = struct.unpack_from('<I', data, 60)[0]
+              if data[offset:offset+6] != b'PE\x00\x00\x64\x86':
+                  raise SystemExit(f'Expected an x64 PE file: {name}')
+              if name == 'librustdesk.dll':
+                  for var in ('RUSTDESK_SERVER', 'RUSTDESK_PUBLIC_KEY', 'RUSTDESK_RELAY'):
+                      if os.environ.get(var) and os.environ[var].encode() not in data:
+                          raise SystemExit(f'Missing build setting: {var}')
+      - name: Check the portable folder and executable version
+        run: |
+          $out = 'flutter/build/windows/x64/runner/Release'
+          Copy-Item -LiteralPath target/release/deps/dylib_virtual_display.dll -Destination $out
+          foreach ($file in 'rustdesk.exe','librustdesk.dll','flutter_windows.dll','dylib_virtual_display.dll','data/app.so') {
+            if ((Get-Item -LiteralPath "$out/$file").Length -le 0) { throw "Missing or empty $file" }
+          }
+          $expected = (Get-Content Cargo.toml | Select-String '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $actual = (& "$out/rustdesk.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -or !$expected -or $actual -cne $expected) { throw "Unexpected version $actual" }
+      - name: Upload unsigned portable folder
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rustdesk-uhd-windows-x64
+          path: flutter/build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Pack the self-extracting Windows executable
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          cd libs/portable
+          python -m pip install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
+          python generate.py -f ../../flutter/build/windows/x64/runner/Release -e rustdesk.exe -l 9
+      - name: Verify portable extraction and direct IP handshake on the isolated runner
+        run: |
+          $exe = 'RustDesk-UHD-x64.exe'
+          Copy-Item -LiteralPath target/release/rustdesk-portable-packer.exe -Destination $exe
+          $cfg = Join-Path $env:APPDATA 'RustDesk/config'
+          New-Item -ItemType Directory -Path $cfg -Force | Out-Null
+          @(
+            '[options]'
+            "direct-server = 'Y'"
+            "direct-access-port = '21118'"
+            "custom-rendezvous-server = '127.0.0.1'"
+            "whitelist = '127.0.0.1'"
+          ) | Set-Content -LiteralPath "$cfg/RustDesk2.toml" -Encoding utf8NoBOM
+          $child = Join-Path $env:LOCALAPPDATA 'rustdesk/rustdesk.exe'
+          $packed = Start-Process -FilePath (Resolve-Path $exe).Path -ArgumentList '--server' -WindowStyle Hidden -PassThru
+          try {
+            if (!$packed.WaitForExit(90000) -or $packed.ExitCode) { throw 'Portable extraction failed' }
+            $release = 'flutter/build/windows/x64/runner/Release'
+            foreach ($file in 'rustdesk.exe','librustdesk.dll','data/app.so') {
+              $unpacked = Join-Path (Split-Path $child) $file
+              if ((Get-FileHash $unpacked).Hash -ne (Get-FileHash "$release/$file").Hash) {
+                throw "Extracted file mismatch: $file"
+              }
+            }
+            $client = [System.Net.Sockets.TcpClient]::new()
+            $deadline = (Get-Date).AddSeconds(45)
+            while (!$client.Connected) {
+              try { $client.Connect('127.0.0.1', 21118) } catch {
+                if ((Get-Date) -gt $deadline) { throw 'Direct IP listener did not start' }
+                $client.Dispose()
+                $client = [System.Net.Sockets.TcpClient]::new()
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            $stream = $client.GetStream()
+            $stream.ReadTimeout = 10000
+            $header = $stream.ReadByte()
+            if ($header -lt 0) { throw 'Direct IP handshake closed early' }
+            $extra = $header -band 3
+            for ($i = 1; $i -le $extra; $i++) {
+              $next = $stream.ReadByte()
+              if ($next -lt 0) { throw 'Truncated frame' }
+              $header = $header -bor ($next -shl (8 * $i))
+            }
+            # Message.hash is protobuf field 9, wire type 2. Never log its content.
+            if (($header -shr 2) -lt 4 -or $stream.ReadByte() -ne 0x4a) {
+              throw 'Expected the RustDesk authentication challenge'
+            }
+            Write-Output 'Portable extraction and direct IP challenge passed.'
+          } finally {
+            if ($client) { $client.Dispose() }
+            Get-Process -Name rustdesk -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -eq $child } | Stop-Process -Force
+          }
+          "$((Get-FileHash $exe -Algorithm SHA256).Hash)  $exe" | Set-Content "$exe.sha256" -Encoding ascii
+      - name: Upload the verified portable EXE
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RustDesk-UHD-x64-portable
+          path: |
+            RustDesk-UHD-x64.exe
+            RustDesk-UHD-x64.exe.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3

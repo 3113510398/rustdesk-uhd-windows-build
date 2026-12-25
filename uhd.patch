@@ -1,0 +1,225 @@
+diff --git a/flutter/lib/common/widgets/toolbar.dart b/flutter/lib/common/widgets/toolbar.dart
+index 06f2b8a707d29515548155b9a14bfe5c08247d35..7130fd676b024148daa2c62371d80ae8bdc5268e 100644
+--- a/flutter/lib/common/widgets/toolbar.dart
++++ b/flutter/lib/common/widgets/toolbar.dart
+@@ -857,14 +857,68 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
+ 
+ Future<List<TRadioMenu<String>>> toolbarImageQuality(
+     BuildContext context, String id, FFI ffi) async {
+-  final groupValue =
++  var groupValue =
+       await bind.sessionGetImageQuality(sessionId: ffi.sessionId) ?? '';
++  final sessionId = ffi.sessionId;
++  const uhd = bool.fromEnvironment('RUSTDESK_UHD');
++  final offerPresets = uhd &&
++      isWindows &&
++      versionCmp(ffi.ffiModel.pi.version, '1.2.4') >= 0 &&
++      (!await bind.mainIsUsingPublicServer() ||
++          (Get.isRegistered<ConnectionType>(tag: ConnectionTypeState.tag(id)) &&
++              ConnectionTypeState.find(id).direct.value ==
++                  ConnectionType.strDirect));
++  if (offerPresets && groupValue == kRemoteImageQualityCustom) {
++    final quality =
++        await bind.sessionGetCustomImageQuality(sessionId: sessionId);
++    final fps =
++        await bind.sessionGetOption(sessionId: sessionId, arg: 'custom-fps');
++    final codec = await bind.sessionGetOption(
++        sessionId: sessionId, arg: kOptionCodecPreference);
++    final i444 =
++        bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: kOptionI444);
++    if (fps == '60' && quality != null && quality.isNotEmpty) {
++      if (quality.first == 400 && codec == 'auto' && !i444) {
++        groupValue = 'uhd-auto';
++      } else if (quality.first == 600 && codec == 'vp9' && i444) {
++        groupValue = 'uhd-444';
++      }
++    }
++  }
++
++  applyPreset(String? value) async {
++    if (value == null) return;
++    final trueColor = value == 'uhd-444';
++    await bind.sessionPeerOption(
++        sessionId: sessionId,
++        name: kOptionCodecPreference,
++        value: trueColor ? 'vp9' : 'auto');
++    await bind.sessionPeerOption(
++        sessionId: sessionId, name: kOptionI444, value: trueColor ? 'Y' : '');
++    await bind.sessionChangePreferCodec(sessionId: sessionId);
++    await bind.sessionSetCustomImageQuality(
++        sessionId: sessionId, value: trueColor ? 600 : 400);
++    await bind.sessionSetCustomFps(sessionId: sessionId, fps: 60);
++  }
++
+   onChanged(String? value) async {
+     if (value == null) return;
+     await bind.sessionSetImageQuality(sessionId: ffi.sessionId, value: value);
+   }
+ 
+   return _registerRadioMenuShortcuts(ffi, [
++    if (offerPresets) ...[
++      TRadioMenu<String>(
++          child: Text('60 FPS · ${translate('Auto')}'),
++          value: 'uhd-auto',
++          groupValue: groupValue,
++          onChanged: applyPreset),
++      TRadioMenu<String>(
++          child: Text('60 FPS · ${translate('True color (4:4:4)')}'),
++          value: 'uhd-444',
++          groupValue: groupValue,
++          onChanged: applyPreset),
++    ],
+     TRadioMenu<String>(
+         child: Text(translate('Good image quality')),
+         value: kRemoteImageQualityBest,
+diff --git a/libs/scrap/src/common/hwcodec.rs b/libs/scrap/src/common/hwcodec.rs
+index 806fd10fa9aecb3f10d6ecf6c3bdd0a6624a84ec..f875272ea6318de558a87abd847ce4c225cdb71a 100644
+--- a/libs/scrap/src/common/hwcodec.rs
++++ b/libs/scrap/src/common/hwcodec.rs
+@@ -30,6 +30,15 @@ mod tests;
+ 
+ const DEFAULT_PIXFMT: AVPixelFormat = AVPixelFormat::AV_PIX_FMT_NV12;
+ pub const DEFAULT_FPS: i32 = 30;
++
++pub(crate) fn encoder_fps(quality: f32) -> i32 {
++    if option_env!("RUSTDESK_UHD") == Some("1") && quality >= 8.0 {
++        60
++    } else {
++        DEFAULT_FPS
++    }
++}
++
+ const DEFAULT_GOP: i32 = i32::MAX;
+ const DEFAULT_HW_QUALITY: Quality = Quality_Default;
+ pub const ERR_HEVC_POC: i32 = HwcodecErrno::HWCODEC_ERR_HEVC_COULD_NOT_FIND_POC as i32;
+@@ -80,7 +89,7 @@ impl EncoderApi for HwRamEncoder {
+                     pixfmt: DEFAULT_PIXFMT,
+                     align: HW_STRIDE_ALIGN as _,
+                     kbs: bitrate as i32,
+-                    fps: DEFAULT_FPS,
++                    fps: encoder_fps(config.quality),
+                     gop,
+                     quality: DEFAULT_HW_QUALITY,
+                     rc,
+diff --git a/libs/scrap/src/common/vram.rs b/libs/scrap/src/common/vram.rs
+index be38673458697f053c7719ca05aff898e05d1370..689d399030cad4fef8b682681b58098e2065d2fe 100644
+--- a/libs/scrap/src/common/vram.rs
++++ b/libs/scrap/src/common/vram.rs
+@@ -75,7 +75,7 @@ impl EncoderApi for VRamEncoder {
+                         width: config.width as _,
+                         height: config.height as _,
+                         kbitrate: bitrate as _,
+-                        framerate: 30,
++                        framerate: crate::hwcodec::encoder_fps(config.quality),
+                         gop,
+                     },
+                 };
+diff --git a/src/common.rs b/src/common.rs
+index d974f58c9d5648b9a43b2816d6c5b54b8bdb2379..c67f907e9c6f31ca9ed25fad475af15a42ab2b36 100644
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -130,6 +130,28 @@ pub fn init_sodium() {
+ 
+ pub fn global_init() -> bool {
+     init_sodium();
++    #[cfg(all(windows, target_arch = "x86_64", feature = "flutter"))]
++    if option_env!("RUSTDESK_UHD") == Some("1") {
++        let server = option_env!("RUSTDESK_SERVER").unwrap_or_default().trim();
++        let key = option_env!("RUSTDESK_PUBLIC_KEY").unwrap_or_default().trim();
++        let relay = option_env!("RUSTDESK_RELAY").unwrap_or_default().trim();
++        if !server.is_empty() || !key.is_empty() || !relay.is_empty() {
++            if server.is_empty() || get_rs_pk(key).is_none() {
++                log::error!("Invalid self-hosted server or public key");
++                return false;
++            }
++            let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();
++            defaults.insert(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.into(), server.into());
++            defaults.insert(keys::OPTION_KEY.into(), key.into());
++            if !relay.is_empty() {
++                defaults.insert(keys::OPTION_RELAY_SERVER.into(), relay.into());
++            }
++        }
++        let mut display = config::DEFAULT_DISPLAY_SETTINGS.write().unwrap();
++        display.insert(keys::OPTION_IMAGE_QUALITY.into(), "custom".into());
++        display.insert(keys::OPTION_CUSTOM_IMAGE_QUALITY.into(), "400".into());
++        display.insert(keys::OPTION_CUSTOM_FPS.into(), "60".into());
++    }
+     #[cfg(all(target_os = "linux", feature = "drm"))]
+     crate::platform::linux::dispatch_wayland_display_probe();
+     #[cfg(target_os = "linux")]
+diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
+index 96ffa6315d20fc37b15f4299e42ad06b3f644a4e..31463454e14c5758a25ac05903a40fa0f02595ff 100644
+--- a/src/server/video_qos.rs
++++ b/src/server/video_qos.rs
+@@ -31,7 +31,7 @@ d. second timeout / TestDelay reply => real fps is the minimum over all users;
+ ratio adjust:
+ a. user set image quality => update to the maximum ratio of the latest quality
+ b. 3 seconds timeout => update ratio according to network delay
+-    When network delay < DELAY_THRESHOLD_150MS, increase ratio, max 150kbps;
++    When network delay < DELAY_THRESHOLD_150MS, increase ratio by a bounded step;
+     When a user calls for a reduction (two bad replies in a row, or a probe still
+     out at the second tick past two seconds), decrease ratio by the step that user's
+     own delay and confirmation call for, the most conservative step over all users;
+@@ -755,9 +755,18 @@ impl VideoQoS {
+         let current_ratio = self.ratio;
+         let current_bitrate = self.bitrate();
+ 
+-        // Calculate ratio for adding 150kbps bandwidth
+-        let ratio_add_150kbps = if current_bitrate > 0 {
+-            Some((current_bitrate + 150) as f32 * current_ratio / current_bitrate as f32)
++        // A fixed 150 kbps step would take over six minutes to regain 20 Mbps.
++        let recovery_kbps = if option_env!("RUSTDESK_UHD") == Some("1")
++            && target_ratio >= 8.0
++            && self.highest_fps() >= 60
++            && max_delay < 50
++        {
++            (current_bitrate / 20).clamp(150, 1500)
++        } else {
++            150
++        };
++        let recovery_limit = if current_bitrate > 0 {
++            Some((current_bitrate + recovery_kbps) as f32 * current_ratio / current_bitrate as f32)
+         } else {
+             None
+         };
+@@ -785,12 +794,9 @@ impl VideoQoS {
+         }
+ 
+         // Limit quality increase rate for better stability
+-        if let Some(ratio_add_150kbps) = ratio_add_150kbps {
+-            if v > ratio_add_150kbps
+-                && ratio_add_150kbps > current_ratio
+-                && current_ratio >= BR_SPEED
+-            {
+-                v = ratio_add_150kbps;
++        if let Some(limit) = recovery_limit {
++            if v > limit && limit > current_ratio && current_ratio >= BR_SPEED {
++                v = limit;
+             }
+         }
+ 
+@@ -897,6 +903,24 @@ mod tests {
+         qos
+     }
+ 
++    #[test]
++    fn uhd_recovery_is_bounded_and_requires_motion() {
++        let mut qos = stable_qos();
++        qos.user_custom_fps(1, 60);
++        qos.user_image_quality(1, 400 << 8);
++        qos.ratio = 4.0;
++        qos.store_bitrate(20_000);
++        qos.adjust_ratio(false);
++        assert_eq!(qos.ratio(), 4.0);
++        qos.adjust_ratio(true);
++        let expected = if option_env!("RUSTDESK_UHD") == Some("1") {
++            21_000.0
++        } else {
++            20_150.0
++        };
++        assert!((qos.ratio() * 5000.0 - expected).abs() < 1.0);
++    }
++
+     #[test]
+     fn occasional_spikes_do_not_accumulate_congestion() {
+         let mut qos = stable_qos();
