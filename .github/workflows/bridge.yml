@@ -45,8 +45,10 @@ jobs:
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "c73b624d422036047cab7e3b6b0b67e624806423"
-          git apply --index --check _uhd/uhd.patch
-          git apply --index _uhd/uhd.patch
+          # Read the LF blob directly so core.autocrlf cannot alter patch context.
+          git -C _uhd show HEAD:uhd.patch > "$RUNNER_TEMP/uhd.patch"
+          git apply --index --check "$RUNNER_TEMP/uhd.patch"
+          git apply --index "$RUNNER_TEMP/uhd.patch"
           git diff --cached --check
 
       - name: Install prerequisites
