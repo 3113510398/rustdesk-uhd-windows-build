@@ -24,22 +24,33 @@ jobs:
           RUSTDESK_SERVER: ${{ vars.RUSTDESK_SERVER }}
           RUSTDESK_PUBLIC_KEY: ${{ vars.RUSTDESK_PUBLIC_KEY }}
           RUSTDESK_RELAY: ${{ vars.RUSTDESK_RELAY }}
+          RUSTDESK_ALLOW_WEBSOCKET: ${{ vars.RUSTDESK_ALLOW_WEBSOCKET }}
+          RUSTDESK_ICE_SERVERS: ${{ vars.RUSTDESK_ICE_SERVERS }}
         run: |
           import base64, ipaddress, os, re
-          server, key, relay = (os.environ[k] for k in
-              ('RUSTDESK_SERVER', 'RUSTDESK_PUBLIC_KEY', 'RUSTDESK_RELAY'))
-          if not (server or key or relay):
+          server, key, relay, allow_ws, ice_servers = (os.environ[k].strip() for k in
+              ('RUSTDESK_SERVER', 'RUSTDESK_PUBLIC_KEY', 'RUSTDESK_RELAY',
+               'RUSTDESK_ALLOW_WEBSOCKET', 'RUSTDESK_ICE_SERVERS'))
+          if allow_ws not in ('', 'Y', 'N'):
+              raise SystemExit('RUSTDESK_ALLOW_WEBSOCKET must be empty, Y, or N.')
+          if ice_servers:
+              entries = [e.strip() for e in ice_servers.split(',')]
+              if any(not e or not e.startswith(('stun:', 'stuns:', 'turn://', 'turns://')) for e in entries):
+                  raise SystemExit('RUSTDESK_ICE_SERVERS entries must start with stun:, stuns:, turn://, or turns://.')
+          if not (server or key or relay) and allow_ws != 'Y':
               print('::notice::No self-hosted defaults. Stock network settings and direct IP are available.')
               raise SystemExit(0)
           if not server or not key:
               raise SystemExit('Set RUSTDESK_SERVER and RUSTDESK_PUBLIC_KEY together.')
-          for endpoint in (server, relay):
+          for idx, endpoint in enumerate((server, relay)):
               if not endpoint:
                   continue
               host, sep, port = endpoint.partition(':')
               if sep and not (re.fullmatch('[0-9]{1,5}', port) and 1 <= int(port) <= 65535):
                   raise SystemExit('Invalid server port.')
               if re.fullmatch('[0-9.]+', host):
+                  if idx == 0 and allow_ws == 'Y':
+                      raise SystemExit('RUSTDESK_SERVER must be a DNS domain name when RUSTDESK_ALLOW_WEBSOCKET=Y.')
                   ipaddress.IPv4Address(host)
               elif len(host) > 253 or not all(re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', part)
                                              for part in host.split('.')):
@@ -63,6 +74,8 @@ jobs:
       RUSTDESK_SERVER: ${{ vars.RUSTDESK_SERVER }}
       RUSTDESK_PUBLIC_KEY: ${{ vars.RUSTDESK_PUBLIC_KEY }}
       RUSTDESK_RELAY: ${{ vars.RUSTDESK_RELAY }}
+      RUSTDESK_ALLOW_WEBSOCKET: ${{ vars.RUSTDESK_ALLOW_WEBSOCKET }}
+      RUSTDESK_ICE_SERVERS: ${{ vars.RUSTDESK_ICE_SERVERS }}
       VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -139,12 +152,13 @@ jobs:
         if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         with:
           name: windows-uhd-x64
-      - name: Build Windows libraries and run video QoS tests
+      - name: Build Windows libraries and run video QoS and UHD config tests
         shell: bash
         run: |
           cargo build --locked --release -p dylib_virtual_display
           cargo build --locked --release --lib --features flutter,hwcodec,vram
           cargo test --locked --release --lib --features flutter,hwcodec,vram video_qos::tests
+          cargo test --locked --release --lib --features flutter,hwcodec,vram common::tests::uhd_
       - name: Build Windows x64 desktop client
         working-directory: flutter
         run: flutter build windows --release --no-pub --dart-define=RUSTDESK_UHD=true
@@ -159,7 +173,7 @@ jobs:
               if data[offset:offset+6] != b'PE\x00\x00\x64\x86':
                   raise SystemExit(f'Expected an x64 PE file: {name}')
               if name == 'librustdesk.dll':
-                  for var in ('RUSTDESK_SERVER', 'RUSTDESK_PUBLIC_KEY', 'RUSTDESK_RELAY'):
+                  for var in ('RUSTDESK_SERVER', 'RUSTDESK_PUBLIC_KEY', 'RUSTDESK_RELAY', 'RUSTDESK_ICE_SERVERS'):
                       if os.environ.get(var) and os.environ[var].encode() not in data:
                           raise SystemExit(f'Missing build setting: {var}')
       - name: Check the portable folder and executable version
